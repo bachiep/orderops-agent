@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import time
 import uuid
@@ -20,7 +21,7 @@ from orderops.agent.schemas import (
     ToolTraceStep,
     TriageResolution,
 )
-from orderops.config import Settings
+from orderops.config import Settings, resolve_gemini_model
 from orderops.guardrails.input_guard import evaluate_input_guardrail
 from orderops.guardrails.output_guard import reconcile_triage_resolution
 from orderops.guardrails.pii import get_structured_logger
@@ -223,7 +224,11 @@ class AgentRunner:
         failed_call_counts: dict[tuple[str, str], int] = {}
         prompt_tokens = 0
         completion_tokens = 0
-        model_name = self.settings.llm_model
+        model_name = (
+            resolve_gemini_model(self.settings.llm_model)
+            if self.settings.llm_provider.strip().lower() == "gemini"
+            else self.settings.llm_model
+        )
 
         for step in range(1, self.settings.max_steps + 1):
             if (prompt_tokens + completion_tokens) >= self.settings.max_token_budget:
@@ -301,6 +306,8 @@ class AgentRunner:
                     for tc in model_resp.tool_calls
                 ],
             }
+            if model_resp.provider_steps:
+                assistant_msg["provider_steps"] = copy.deepcopy(model_resp.provider_steps)
             messages.append(assistant_msg)
 
             for tc in model_resp.tool_calls:

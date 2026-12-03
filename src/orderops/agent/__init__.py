@@ -1,6 +1,8 @@
 """Bounded tool-calling agent orchestration and LLM provider adapters."""
 
 from orderops.agent.providers import (
+    GEMINI_API_REVISION,
+    GEMINI_INTERACTIONS_URL,
     AgentModelProvider,
     GeminiProvider,
     LocalPlannerLLMProvider,
@@ -20,12 +22,15 @@ from orderops.agent.schemas import (
     ToolTraceStep,
     TriageResolution,
 )
+from orderops.config import resolve_gemini_model
 
 __all__ = [
     "AgentModelProvider",
     "AgentRunRequest",
     "AgentRunner",
     "AgentStreamEvent",
+    "GEMINI_API_REVISION",
+    "GEMINI_INTERACTIONS_URL",
     "GeminiProvider",
     "IntentType",
     "LocalPlannerLLMProvider",
@@ -38,4 +43,5 @@ __all__ = [
     "ToolTraceStep",
     "TriageResolution",
     "build_model_provider",
+    "resolve_gemini_model",
 ]

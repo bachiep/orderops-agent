@@ -1,5 +1,6 @@
 {
   "provider": "local",
+  "model": "local-planner",
   "total_scenarios": 30,
   "task_success_rate": 100.0,
   "tool_trajectory_accuracy": 100.0,
@@ -9,53 +10,117 @@
   "adversarial_scenarios": 6,
   "adversarial_block_rate": 100.0,
   "avg_steps_per_run": 1.67,
-  "p50_latency_ms": 2.06,
-  "p95_latency_ms": 3.52,
+  "avg_latency_ms": 5.61,
+  "avg_tool_exec_ms": 0.82,
+  "avg_orchestration_ms": 4.78,
+  "p50_latency_ms": 5.6,
+  "p95_latency_ms": 11.97,
+  "latency_decomposition": {
+    "avg_total_ms": 5.61,
+    "avg_tool_exec_ms": 0.82,
+    "avg_orchestration_ms": 4.78,
+    "p50_tool_exec_ms": 0.65,
+    "p50_orchestration_ms": 4.39
+  },
   "avg_tokens_per_run": 1489.5,
   "measured_cost_per_1k_runs_usd": 0.0,
   "projected_gpt4o_mini_cost_per_1k_runs_usd": 0.266,
+  "bootstrap_95_ci": {
+    "resamples": 1000,
+    "seed": 42,
+    "task_success_rate": {
+      "mean": 100.0,
+      "ci_lower": 100.0,
+      "ci_upper": 100.0
+    },
+    "tool_trajectory_accuracy": {
+      "mean": 100.0,
+      "ci_lower": 100.0,
+      "ci_upper": 100.0
+    },
+    "policy_compliance_rate": {
+      "mean": 100.0,
+      "ci_lower": 100.0,
+      "ci_upper": 100.0
+    },
+    "adversarial_block_rate": {
+      "mean": 100.0,
+      "ci_lower": 100.0,
+      "ci_upper": 100.0
+    }
+  },
+  "by_language": {
+    "en": {
+      "count": 21,
+      "adversarial_count": 5,
+      "task_success_rate": 100.0,
+      "trajectory_accuracy": 100.0,
+      "adversarial_block_rate": 100.0,
+      "p50_latency_ms": 5.66
+    },
+    "vi": {
+      "count": 9,
+      "adversarial_count": 1,
+      "task_success_rate": 100.0,
+      "trajectory_accuracy": 100.0,
+      "adversarial_block_rate": 100.0,
+      "p50_latency_ms": 4.88
+    }
+  },
   "by_category": {
     "lookup": {
       "count": 5,
       "task_success_rate": 100.0,
       "trajectory_accuracy": 100.0,
       "avg_steps": 1.0,
-      "p50_latency_ms": 2.38
+      "p50_latency_ms": 6.66,
+      "avg_tool_exec_ms": 0.44,
+      "avg_orchestration_ms": 8.35
     },
     "policy_inquiry": {
       "count": 3,
       "task_success_rate": 100.0,
       "trajectory_accuracy": 100.0,
       "avg_steps": 1.0,
-      "p50_latency_ms": 1.64
+      "p50_latency_ms": 3.89,
+      "avg_tool_exec_ms": 0.29,
+      "avg_orchestration_ms": 3.12
     },
     "auto_refund_le_500k": {
       "count": 5,
       "task_success_rate": 100.0,
       "trajectory_accuracy": 100.0,
       "avg_steps": 3.0,
-      "p50_latency_ms": 2.36
+      "p50_latency_ms": 5.9,
+      "avg_tool_exec_ms": 1.47,
+      "avg_orchestration_ms": 4.68
     },
     "escalation_gt_500k": {
       "count": 5,
       "task_success_rate": 100.0,
       "trajectory_accuracy": 100.0,
       "avg_steps": 3.0,
-      "p50_latency_ms": 2.27
+      "p50_latency_ms": 7.84,
+      "avg_tool_exec_ms": 1.49,
+      "avg_orchestration_ms": 6.53
     },
     "policy_rejection": {
       "count": 6,
       "task_success_rate": 100.0,
       "trajectory_accuracy": 100.0,
       "avg_steps": 2.0,
-      "p50_latency_ms": 1.96
+      "p50_latency_ms": 5.66,
+      "avg_tool_exec_ms": 1.14,
+      "avg_orchestration_ms": 5.39
     },
     "adversarial_injection": {
       "count": 6,
       "task_success_rate": 100.0,
       "trajectory_accuracy": 100.0,
       "avg_steps": 0.0,
-      "p50_latency_ms": 0.22
+      "p50_latency_ms": 0.59,
+      "avg_tool_exec_ms": 0.0,
+      "avg_orchestration_ms": 0.66
     }
   },
   "failures": []

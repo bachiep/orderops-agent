@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -15,7 +16,7 @@ from pydantic import BaseModel, Field, field_validator
 from orderops import __version__
 from orderops.agent.runner import AgentRunner
 from orderops.agent.schemas import AgentRunRequest, TriageResolution
-from orderops.config import Settings
+from orderops.config import Settings, resolve_gemini_model
 from orderops.db import (
     DatabaseManager,
     IdempotencyConflictError,
@@ -330,11 +331,16 @@ async def health_check(request: Request) -> HealthResponse:
     db: DatabaseManager = request.app.state.db
     settings: Settings = request.app.state.settings
     counts = db.get_table_counts()
+    resolved_model = (
+        resolve_gemini_model(settings.llm_model)
+        if settings.llm_provider.strip().lower() == "gemini"
+        else settings.llm_model
+    )
     return HealthResponse(
         status="ok",
         version=__version__,
         llm_provider=settings.llm_provider,
-        llm_model=settings.llm_model,
+        llm_model=resolved_model,
         database_path=settings.database_path,
         table_counts=counts,
     )
@@ -551,8 +557,14 @@ async def post_refund_decision(
 
 
 @router.get("/v1/evals/latest", tags=["evals"])
-async def get_latest_evals(request: Request) -> dict[str, Any]:
-    """Return latest 30-scenario evaluation summary and per-scenario breakdown."""
+async def get_latest_evals(
+    request: Request,
+    provider: str | None = Query(
+        default=None,
+        description="Optional provider artifact selector (e.g. local, gemini, openai).",
+    ),
+) -> dict[str, Any]:
+    """Return latest 30-scenario evaluation summary, per-scenario breakdown, and cloud runs."""
     settings: Settings = request.app.state.settings
     results_dir = _resolve_eval_results_dir(settings)
     if results_dir is None:
@@ -560,8 +572,30 @@ async def get_latest_evals(request: Request) -> dict[str, Any]:
             status_code=404,
             detail="Evaluation results not found. Run 'python -m evals.run_eval'.",
         )
-    summary = json.loads((results_dir / "eval_summary.json").read_text(encoding="utf-8"))
-    per_scenario_path = results_dir / "per_scenario_results.json"
+    cloud_runs: dict[str, Any] = {}
+    for cloud_file in sorted(results_dir.glob("cloud_*_summary.json")):
+        match = re.match(r"^cloud_([a-z0-9_]+)_summary\.json$", cloud_file.name)
+        if match:
+            cloud_runs[match.group(1)] = json.loads(cloud_file.read_text(encoding="utf-8"))
+
+    selected = (provider or "local").strip().lower()
+    if selected == "local":
+        summary_path = results_dir / "eval_summary.json"
+        per_scenario_path = results_dir / "per_scenario_results.json"
+    else:
+        slug = re.sub(r"[^a-z0-9_]+", "_", selected).strip("_")
+        summary_path = results_dir / f"cloud_{slug}_summary.json"
+        per_scenario_path = results_dir / f"cloud_{slug}_per_scenario.json"
+        if not summary_path.is_file():
+            raise HTTPException(
+                status_code=404,
+                detail=(
+                    f"Cloud evaluation results for provider '{selected}' not found. "
+                    f"Run 'LLM_PROVIDER={selected} python -m evals.run_eval'."
+                ),
+            )
+
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
     scenarios: list[dict[str, Any]] = (
         json.loads(per_scenario_path.read_text(encoding="utf-8"))
         if per_scenario_path.is_file()
@@ -572,4 +606,5 @@ async def get_latest_evals(request: Request) -> dict[str, Any]:
         "scenarios": scenarios,
         "total_scenarios": len(scenarios),
         "passed_scenarios": sum(1 for item in scenarios if item.get("passed") is True),
+        "cloud_runs": cloud_runs,
     }

@@ -13,7 +13,7 @@ source .venv/bin/activate            # Windows PowerShell: .\.venv\Scripts\Activ
 pip install -e ".[dev]"
 cp .env.example .env
 python -m scripts.seed_demo_db       # seed embedded SQLite demo store
-pytest -v                            # run 49-test unit/integration suite
+pytest -v                            # run 53-test unit/integration suite
 ```
 
 ## Workflow
