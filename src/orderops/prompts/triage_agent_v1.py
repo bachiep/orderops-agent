@@ -32,8 +32,11 @@ Mandatory Rules:
 _MODEL_PRICING_PER_1M_USD: dict[str, tuple[float, float]] = {
     "gpt-4o-mini": (0.15, 0.60),
     "gpt-4o": (2.50, 10.00),
-    "gemini-2.0-flash": (0.10, 0.40),
-    "gemini-2.5-flash": (0.15, 0.60),
+    "gemini-4-hydrogen": (0.30, 2.50),
+    "gemini-4-argon": (1.25, 5.00),
+    "gemini-4-carbon": (2.50, 15.00),
+    "gemini-3.5-flash-lite": (0.10, 0.40),
+    "gemini-3.1-flash-lite": (0.075, 0.30),
     "local-planner": (0.0, 0.0),
     "scripted-mock": (0.0, 0.0),
 }

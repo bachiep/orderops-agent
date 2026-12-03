@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OrderOps Agent v2.1.0 — Enterprise Triage &amp; HITL Console</title>
+  <title>OrderOps Agent v2.2.0 — Enterprise Triage &amp; HITL Console</title>
   <style>
     :root {
       --bg-canvas: #F8FAFC;
@@ -1133,7 +1133,7 @@
             <div class="brand-title-wrap">
               <div class="brand-title-line">
                 <h1 class="brand-name">OrderOps Agent</h1>
-                <span class="version-chip">v2.1.0</span>
+                <span class="version-chip">v2.2.0</span>
               </div>
               <span class="brand-subtitle">Bounded Tool-Calling Triage &amp; Financial Guardrails Console</span>
             </div>
@@ -2187,11 +2187,16 @@
           document.getElementById("kpi-adv-block").textContent = Number(summary.adversarial_block_rate || 0).toFixed(2) + "%";
           document.getElementById("kpi-adv-foot").textContent = (summary.adversarial_scenarios || 0) + " injection attacks neutralized";
 
+          const langInfo = summary.by_language
+            ? " | EN: " + ((summary.by_language.en && summary.by_language.en.count) || 0) +
+              " / VI: " + ((summary.by_language.vi && summary.by_language.vi.count) || 0)
+            : "";
           document.getElementById("eval-telemetry-line").textContent =
             "p50: " + Number(summary.p50_latency_ms || 0).toFixed(2) + " ms | " +
             "p95: " + Number(summary.p95_latency_ms || 0).toFixed(2) + " ms | " +
-            "Avg Tokens: " + Number(summary.avg_tokens_per_run || 0).toFixed(1) + " | " +
-            "Local Cost: $" + Number(summary.measured_cost_per_1k_runs_usd || 0).toFixed(4) + " / 1k";
+            "Tool/Orch: " + Number(summary.avg_tool_exec_ms || 0).toFixed(2) + " / " +
+            Number(summary.avg_orchestration_ms || 0).toFixed(2) + " ms | " +
+            "Avg Tokens: " + Number(summary.avg_tokens_per_run || 0).toFixed(1) + langInfo;
 
           const byCat = summary.by_category || {};
           const catKeys = Object.keys(byCat);

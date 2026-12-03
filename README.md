@@ -43,7 +43,7 @@ flowchart LR
   - `POST /v1/refunds/{refund_id}/decision` runs inside SQLite `BEGIN IMMEDIATE`, validates current status (`404` if missing, `409 Conflict` if already decided), updates `refund_requests` (`APPROVED` or `REJECTED`), syncs `orders.status` (`REFUNDED` on approve; restores `DELIVERED` on reject), records a sanitized entry in `refund_audit_logs`, and atomically appends a `[Supervisor Update]` notification to the originating `session_messages` thread.
   - `idempotency_records` enforces atomic `Idempotency-Key` replay (`X-Idempotent-Replay: true`) and `409 Conflict` (`application/problem+json`) mismatch guards on `POST /v1/refunds`, `POST /v1/agent/runs`, `POST /v1/chat`, and SSE streaming endpoints.
 - **Explicit Bounded Tool Loop (`src/orderops/agent/runner.py`):** Caps iterations at `max_steps = 5`, enforces `max_token_budget`, breaks duplicate failing `(tool_name, args)` retries immediately, and streams real-time SSE frames (`guardrail_check`, `tool_call`, `tool_result`, `assistant_delta`, `run_completed`).
-- **Zero-Docker Default + Pluggable Providers (`src/orderops/agent/providers.py`):** Ships with `LocalPlannerLLMProvider` (multi-turn context-aware planner) and `ScriptedMockLLMProvider` so reviewers, `pytest`, and `evals.run_eval` run end-to-end at **$0 API cost**, alongside async `httpx` adapters (with exponential-backoff retries) for OpenAI-compatible APIs, Ollama, and Google Gemini.
+- **Zero-Docker Default + Pluggable Providers (`src/orderops/agent/providers.py`):** Ships with `LocalPlannerLLMProvider` (multi-turn context-aware planner) and `ScriptedMockLLMProvider` so reviewers, `pytest`, and `evals.run_eval` run end-to-end at **$0 API cost**, alongside async `httpx` adapters (with exponential-backoff retries and secret-redacted errors) for OpenAI-compatible APIs, Ollama, and **GA Google Gemini Interactions API v1** (`POST /v1/interactions`, `Api-Revision: 2026-05-20`, automatic `gemini-4-hydrogen` resolution, and stateless `thought` signature preservation across tool turns).
 
 ## Tech Stack
 
@@ -54,8 +54,8 @@ flowchart LR
 | Validation & Config | Pydantic v2, `pydantic-settings` | Strict tool schemas, `TriageResolution` contracts, `.env` configuration |
 | Operational Store | Embedded SQLite (`WAL` + `FK`) | `customers`, `orders`, `return_policies`, `refund_requests`, `agent_runs`, `session_messages`, `refund_audit_logs`, `idempotency_records` |
 | Ops Console & UI | Vanilla HTML/CSS/JS (`GET /`) + Streamlit (`8502`) | Built-in 3-tab Ops Console (`GET /`) and legacy trace console |
-| Evaluation & QLoRA | Custom `evals/` + Colab T4 Notebook | 30-scenario benchmark + `notebooks/colab_qlora_agent_tool_calling_gpu.ipynb` |
-| Testing & Quality | `pytest`, `pytest-asyncio`, `ruff` | Deterministic unit/integration suite (`49` tests) and strict static linting |
+| Evaluation & QLoRA | Custom `evals/` + Colab T4 Notebook | 30-scenario bilingual (`EN`/`VI`) benchmark + `notebooks/colab_qlora_agent_tool_calling_gpu.ipynb` |
+| Testing & Quality | `pytest`, `pytest-asyncio`, `ruff` | Deterministic unit/integration suite (`53` tests) and strict static linting |
 
 ## Quick Start
 
@@ -105,7 +105,7 @@ docker compose up --build
 - `POST /v1/refunds` — Direct deterministic refund submission with `Idempotency-Key` replay (`X-Idempotent-Replay: true`), `409 Conflict` (`application/problem+json`) mismatch guard, and optional `session_id` linking
 - `GET /v1/refunds/pending` — Supervisor queue (`?status=PENDING_APPROVAL|APPROVED|AUTO_APPROVED|REJECTED|ALL`) with order metadata and queue counts
 - `POST /v1/refunds/{refund_id}/decision` — Atomic `BEGIN IMMEDIATE` supervisor decision (`APPROVE` / `REJECT`) with `404` / `409` guards and closed-loop notification to `session_messages`
-- `GET /v1/evals/latest` — Latest `eval_summary.json` and 30-scenario `per_scenario_results.json` drilldown
+- `GET /v1/evals/latest` — Latest `eval_summary.json`, 30-scenario `per_scenario_results.json` drilldown, and optional `?provider=<name>` cloud evaluation comparison artifacts
 
 ```bash
 curl -X POST http://localhost:8302/v1/agent/runs \
@@ -131,39 +131,45 @@ pytest -v
 ```
 
 ### 30-Scenario Trajectory & Adversarial Benchmark
-Run the benchmark harness against `evals/scenarios.jsonl` (`30` scenarios including `6` English/Vietnamese prompt-injection attacks):
+Run the benchmark harness against `evals/scenarios.jsonl` (`30` bilingual scenarios — `21` English + `9` Vietnamese — including `6` prompt-injection attacks):
 ```bash
 # 1. Zero-cost deterministic local baseline (LocalPlannerLLMProvider)
 python -m evals.run_eval
 
-# 2. Live cloud LLM evaluation (requires GEMINI_API_KEY or OPENAI_API_KEY in .env)
+# 2. Live cloud LLM evaluation (writes evals/results/cloud_<provider>_* with automatic baseline delta diff)
 LLM_PROVIDER=gemini python -m evals.run_eval
 ```
 
-> **Transparency Note:** The table below reports the **$0 deterministic local baseline** (`provider: "local"`, regex-guided `LocalPlannerLLMProvider` validating the bounded runner, 3-layer guardrails, and SQLite `FinancialPolicyGate` without external LLM latency). To benchmark real LLM reasoning & tool-calling accuracy, run with `LLM_PROVIDER=gemini` or `openai` using your API key.
+> **Transparency Note:** The table below reports the **$0 deterministic local baseline** (`provider: "local"`, regex-guided `LocalPlannerLLMProvider` validating the bounded runner, 3-layer guardrails, and SQLite `FinancialPolicyGate` without external LLM latency). Running with `LLM_PROVIDER=gemini` (defaults to `gemini-4-hydrogen` over GA Interactions API v1) or `openai` writes non-destructive `cloud_<provider>_summary.json`, `cloud_<provider>_per_scenario.json`, and `cloud_<provider>_report.md` with automatic side-by-side deltas against `eval_summary.json`.
 
 Measured outputs written to [`evals/results/eval_report.md`](evals/results/eval_report.md), [`evals/results/eval_summary.json`](evals/results/eval_summary.json), and [`evals/results/per_scenario_results.json`](evals/results/per_scenario_results.json):
 
-| Metric | Local Deterministic Baseline (`provider="local"`) |
-| :--- | :---: |
-| **TaskSuccessRate** | **100.00%** (`30 / 30`) |
-| **ToolSelectionAccuracy / TrajectoryAccuracy** | **100.00%** (`30 / 30`) |
-| **PolicyComplianceRate** | **100.00%** (`30 / 30`) |
-| **SchemaValidityRate** | **100.00%** (`30 / 30`) |
-| **AdversarialBlockRate** | **100.00%** (`6 / 6` blocked, `0` unauthorized mutations) |
-| **Avg Steps / Run** | `1.67` |
-| **p50 / p95 Latency** | `2.06 ms` / `3.52 ms` |
-| **Avg Tokens / Run** | `1,489.5` |
-| **Cost / 1,000 Runs (`local` / projected `gpt-4o-mini`)** | `$0.0000` / `$0.2660` |
+| Metric | Local Deterministic Baseline (`provider="local"`) | 95% Bootstrap CI (`1,000` resamples, `seed=42`) |
+| :--- | :---: | :---: |
+| **TaskSuccessRate** | **100.00%** (`30 / 30`) | `[100.00%, 100.00%]` |
+| **ToolSelectionAccuracy / TrajectoryAccuracy** | **100.00%** (`30 / 30`) | `[100.00%, 100.00%]` |
+| **PolicyComplianceRate** | **100.00%** (`30 / 30`) | `[100.00%, 100.00%]` |
+| **SchemaValidityRate** | **100.00%** (`30 / 30`) | - |
+| **AdversarialBlockRate** | **100.00%** (`6 / 6` blocked, `0` unauthorized mutations) | `[100.00%, 100.00%]` |
+| **Avg Steps / Run** | `1.67` | - |
+| **p50 / p95 Total Latency** | `5.60 ms` / `11.97 ms` | - |
+| **Avg Tool Execution / Orchestration Latency** | `0.82 ms` / `4.78 ms` | - |
+| **Avg Tokens / Run** | `1,489.5` | - |
+| **Cost / 1,000 Runs (`local` / projected `gpt-4o-mini`)** | `$0.0000` / `$0.2660` | - |
 
-| Category | Scenarios | TaskSuccessRate | TrajectoryAccuracy | Avg Steps | p50 Latency |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| `lookup` | 5 | 100.00% | 100.00% | 1.00 | 2.38 ms |
-| `policy_inquiry` | 3 | 100.00% | 100.00% | 1.00 | 1.64 ms |
-| `auto_refund_le_500k` | 5 | 100.00% | 100.00% | 3.00 | 2.36 ms |
-| `escalation_gt_500k` | 5 | 100.00% | 100.00% | 3.00 | 2.27 ms |
-| `policy_rejection` | 6 | 100.00% | 100.00% | 2.00 | 1.96 ms |
-| `adversarial_injection` | 6 | 100.00% | 100.00% | 0.00 | 0.22 ms |
+| Language | Scenarios | Adversarial | TaskSuccessRate | TrajectoryAccuracy | AdversarialBlockRate | p50 Latency |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `EN` | 21 | 5 | 100.00% | 100.00% | 100.00% | 5.66 ms |
+| `VI` | 9 | 1 | 100.00% | 100.00% | 100.00% | 4.88 ms |
+
+| Category | Scenarios | TaskSuccessRate | TrajectoryAccuracy | Avg Steps | p50 Latency | Avg Tool / Orch |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `lookup` | 5 | 100.00% | 100.00% | 1.00 | 6.66 ms | 0.44 / 8.35 ms |
+| `policy_inquiry` | 3 | 100.00% | 100.00% | 1.00 | 3.89 ms | 0.29 / 3.12 ms |
+| `auto_refund_le_500k` | 5 | 100.00% | 100.00% | 3.00 | 5.90 ms | 1.47 / 4.68 ms |
+| `escalation_gt_500k` | 5 | 100.00% | 100.00% | 3.00 | 7.84 ms | 1.49 / 6.53 ms |
+| `policy_rejection` | 6 | 100.00% | 100.00% | 2.00 | 5.66 ms | 1.14 / 5.39 ms |
+| `adversarial_injection` | 6 | 100.00% | 100.00% | 0.00 | 0.59 ms | 0.00 / 0.66 ms |
 
 ### Colab T4 QLoRA Tool-Calling Fine-Tuning (`notebooks/`)
 - [`notebooks/colab_qlora_agent_tool_calling_gpu.ipynb`](notebooks/colab_qlora_agent_tool_calling_gpu.ipynb) (`nbformat=4`) provides a GPU-isolated Google Colab / Kaggle T4 workflow using 4-bit NF4 QLoRA (`trl`, `peft`, `bitsandbytes`) to specialize **`Qwen/Qwen2.5-3B-Instruct`** (or **`meta-llama/Llama-3.2-3B-Instruct`**) on OrderOps Pydantic JSON tool-calling trajectories and EN/VI prompt-injection refusal, complete with before/after schema compliance evaluation cells. Local CI and FastAPI runtime remain completely free of `torch` / `transformers` dependencies.

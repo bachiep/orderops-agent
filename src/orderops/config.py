@@ -7,6 +7,33 @@ from functools import lru_cache
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
+_ALLOWED_FLASH_LITE_PREFIXES = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+)
+_LEGACY_GEMINI_PREFIXES = tuple(
+    f"gemini-{suffix}"
+    for suffix in ("1.5", "2.0", "2.5", "3.5-flash", "3.7-flash")
+)
+
+
+def resolve_gemini_model(configured_model: str | None) -> str:
+    """Resolve a configured model string to a supported GA Gemini model ID."""
+    raw = (configured_model or "").strip()
+    if not raw:
+        return DEFAULT_GEMINI_MODEL
+    if raw.lower().startswith("models/"):
+        raw = raw[7:].strip()
+    lower = raw.lower()
+    if not lower or lower == "gpt-4o-mini":
+        return DEFAULT_GEMINI_MODEL
+    if lower.startswith(_ALLOWED_FLASH_LITE_PREFIXES):
+        return raw
+    if lower.startswith(_LEGACY_GEMINI_PREFIXES):
+        return DEFAULT_GEMINI_MODEL
+    return raw
+
 
 class Settings(BaseSettings):
     """Runtime configuration for OrderOps Agent service."""

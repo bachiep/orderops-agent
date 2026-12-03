@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import httpx
 from pydantic import BaseModel, Field
 
-from orderops.config import Settings
+from orderops.config import Settings, resolve_gemini_model
 from orderops.prompts.triage_agent_v1 import estimate_tokens
+
+GEMINI_INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1/interactions"
+GEMINI_API_REVISION = "2026-05-20"
 
 _ORDER_ID_RE = re.compile(r"\b(ORD-\d+)\b", re.IGNORECASE)
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
@@ -37,6 +41,7 @@ class ModelResponse(BaseModel):
 
     content: str | None = None
     tool_calls: list[ModelToolCall] = Field(default_factory=list)
+    provider_steps: list[dict[str, Any]] = Field(default_factory=list)
     prompt_tokens: int = 0
     completion_tokens: int = 0
     model_name: str = "local-planner"
@@ -414,6 +419,15 @@ class LocalPlannerLLMProvider(AgentModelProvider):
         )
 
 
+def _redact_secrets(message: str, secrets: Sequence[str]) -> str:
+    """Redact configured API keys or bearer tokens from error strings."""
+    sanitized = message
+    for secret in secrets:
+        if secret and secret in sanitized:
+            sanitized = sanitized.replace(secret, "[REDACTED]")
+    return sanitized
+
+
 async def _post_json_with_retry(
     url: str,
     headers: dict[str, str],
@@ -422,8 +436,10 @@ async def _post_json_with_retry(
     timeout_seconds: float,
     max_retries: int,
     transport: httpx.AsyncBaseTransport | None = None,
+    secret_values: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """Execute POST JSON with bounded exponential backoff on transient HTTP/network errors."""
+    """Execute POST JSON with bounded exponential backoff and secret-safe error reporting."""
+    safe_url = _redact_secrets(url, secret_values)
     last_error: Exception | None = None
     for attempt in range(max_retries + 1):
         try:
@@ -432,14 +448,19 @@ async def _post_json_with_retry(
                 if resp.status_code in (429, 500, 502, 503, 504) and attempt < max_retries:
                     await asyncio.sleep(0.1 * (2**attempt))
                     continue
-                resp.raise_for_status()
+                if resp.status_code >= 400:
+                    detail = _redact_secrets(resp.text[:500], secret_values)
+                    raise RuntimeError(f"HTTP {resp.status_code} error from {safe_url}: {detail}")
                 return dict(resp.json())
         except (httpx.TimeoutException, httpx.TransportError) as exc:
             last_error = exc
             if attempt >= max_retries:
-                raise
+                detail = _redact_secrets(str(exc), secret_values)
+                msg = f"HTTP call failed after retries ({safe_url}): {detail}"
+                raise RuntimeError(msg) from None
             await asyncio.sleep(0.1 * (2**attempt))
-    raise RuntimeError(f"HTTP call failed after retries: {last_error}")
+    detail = _redact_secrets(str(last_error), secret_values)
+    raise RuntimeError(f"HTTP call failed after retries ({safe_url}): {detail}")
 
 
 class OpenAICompatibleProvider(AgentModelProvider):
@@ -463,9 +484,13 @@ class OpenAICompatibleProvider(AgentModelProvider):
         if self.settings.llm_api_key:
             headers["Authorization"] = f"Bearer {self.settings.llm_api_key}"
 
+        wire_messages = [
+            {k: v for k, v in msg.items() if k != "provider_steps"}
+            for msg in messages
+        ]
         payload: dict[str, Any] = {
             "model": self.settings.llm_model,
-            "messages": messages,
+            "messages": wire_messages,
             "tools": tools,
             "tool_choice": "auto",
             "temperature": 0.0,
@@ -477,6 +502,7 @@ class OpenAICompatibleProvider(AgentModelProvider):
             timeout_seconds=self.settings.llm_timeout_seconds,
             max_retries=self.settings.llm_max_retries,
             transport=self.transport,
+            secret_values=(self.settings.llm_api_key,),
         )
         choice = data["choices"][0]["message"]
         usage = data.get("usage", {})
@@ -502,7 +528,7 @@ class OpenAICompatibleProvider(AgentModelProvider):
 
 
 class GeminiProvider(AgentModelProvider):
-    """Async httpx client for Google Gemini generateContent with functionDeclarations."""
+    """Async httpx client for GA Google Gemini Interactions API v1 with step preservation."""
 
     def __init__(
         self,
@@ -511,53 +537,87 @@ class GeminiProvider(AgentModelProvider):
     ) -> None:
         self.settings = settings
         self.transport = transport
+        self.model_name = resolve_gemini_model(settings.llm_model)
 
     async def complete(
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
     ) -> ModelResponse:
-        model = self.settings.llm_model or "gemini-2.0-flash"
-        url = (
-            "https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{model}:generateContent?key={self.settings.gemini_api_key}"
-        )
-        system_texts = [m["content"] for m in messages if m.get("role") == "system"]
-        contents: list[dict[str, Any]] = []
+        model = resolve_gemini_model(self.settings.llm_model)
+        self.model_name = model
+        headers = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": self.settings.gemini_api_key,
+            "Api-Revision": GEMINI_API_REVISION,
+        }
+
+        system_texts = [
+            str(m["content"])
+            for m in messages
+            if m.get("role") == "system" and m.get("content")
+        ]
+        input_steps: list[dict[str, Any]] = []
         for msg in messages:
             role = msg.get("role")
             if role == "user":
-                contents.append({"role": "user", "parts": [{"text": str(msg.get("content", ""))}]})
+                input_steps.append(
+                    {
+                        "type": "user_input",
+                        "content": [{"type": "text", "text": str(msg.get("content", ""))}],
+                    }
+                )
             elif role == "assistant":
-                parts: list[dict[str, Any]] = []
-                if msg.get("content"):
-                    parts.append({"text": str(msg["content"])})
-                for tc in msg.get("tool_calls") or []:
-                    fn = tc.get("function", {})
-                    raw_args = fn.get("arguments", "{}")
-                    args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
-                    parts.append({"functionCall": {"name": fn["name"], "args": args}})
-                if parts:
-                    contents.append({"role": "model", "parts": parts})
+                provider_steps = msg.get("provider_steps")
+                if isinstance(provider_steps, list) and provider_steps:
+                    input_steps.extend(copy.deepcopy(provider_steps))
+                else:
+                    if msg.get("content"):
+                        input_steps.append(
+                            {
+                                "type": "model_output",
+                                "content": [{"type": "text", "text": str(msg["content"])}],
+                            }
+                        )
+                    for i, tc in enumerate(msg.get("tool_calls") or []):
+                        fn = tc.get("function", {})
+                        raw_args = fn.get("arguments", "{}")
+                        args = (
+                            json.loads(raw_args)
+                            if isinstance(raw_args, str)
+                            else dict(raw_args)
+                        )
+                        input_steps.append(
+                            {
+                                "type": "function_call",
+                                "id": str(tc.get("id") or f"call_{i}"),
+                                "name": str(fn["name"]),
+                                "arguments": args,
+                            }
+                        )
             elif role == "tool":
                 raw = msg.get("content", "{}")
-                resp_obj = json.loads(raw) if isinstance(raw, str) else dict(raw)
-                contents.append(
+                if isinstance(raw, str):
+                    try:
+                        resp_obj: Any = json.loads(raw)
+                    except json.JSONDecodeError:
+                        resp_obj = {"output": raw}
+                elif isinstance(raw, Mapping):
+                    resp_obj = dict(raw)
+                else:
+                    resp_obj = raw
+                input_steps.append(
                     {
-                        "role": "user",
-                        "parts": [
-                            {
-                                "functionResponse": {
-                                    "name": str(msg.get("name", "tool")),
-                                    "response": resp_obj,
-                                }
-                            }
-                        ],
+                        "type": "function_result",
+                        "call_id": str(msg.get("tool_call_id") or ""),
+                        "name": str(msg.get("name", "tool")),
+                        "result": resp_obj,
                     }
                 )
 
         declarations = [
             {
+                "type": "function",
                 "name": t["function"]["name"],
                 "description": t["function"]["description"],
                 "parameters": t["function"]["parameters"],
@@ -565,43 +625,59 @@ class GeminiProvider(AgentModelProvider):
             for t in tools
         ]
         payload: dict[str, Any] = {
-            "contents": contents,
-            "tools": [{"functionDeclarations": declarations}],
-            "generationConfig": {"temperature": 0.0},
+            "model": model,
+            "input": input_steps,
+            "tools": declarations,
+            "store": False,
         }
         if system_texts:
-            payload["systemInstruction"] = {"parts": [{"text": "\n".join(system_texts)}]}
+            payload["system_instruction"] = "\n".join(system_texts)
 
-        data = await _post_json_with_retry(
-            url,
-            headers={"Content-Type": "application/json"},
-            payload=payload,
-            timeout_seconds=self.settings.llm_timeout_seconds,
-            max_retries=self.settings.llm_max_retries,
-            transport=self.transport,
-        )
-        candidate = data["candidates"][0]["content"]
-        parts = candidate.get("parts", [])
+        try:
+            data = await _post_json_with_retry(
+                GEMINI_INTERACTIONS_URL,
+                headers=headers,
+                payload=payload,
+                timeout_seconds=self.settings.llm_timeout_seconds,
+                max_retries=self.settings.llm_max_retries,
+                transport=self.transport,
+                secret_values=(self.settings.gemini_api_key,),
+            )
+        except RuntimeError as exc:
+            redacted = _redact_secrets(str(exc), (self.settings.gemini_api_key,))
+            raise RuntimeError(redacted) from None
+
+        steps = [dict(s) for s in (data.get("steps") or []) if isinstance(s, Mapping)]
         text_chunks: list[str] = []
         parsed_calls: list[ModelToolCall] = []
-        for idx, part in enumerate(parts):
-            if "text" in part:
-                text_chunks.append(str(part["text"]))
-            if "functionCall" in part:
-                fc = part["functionCall"]
+        for idx, step in enumerate(steps):
+            step_type = step.get("type")
+            if step_type == "function_call":
+                raw_args = step.get("arguments") or {}
+                args = (
+                    json.loads(raw_args)
+                    if isinstance(raw_args, str)
+                    else dict(raw_args)
+                )
                 parsed_calls.append(
                     ModelToolCall(
-                        id=f"gemini_call_{idx}",
-                        name=str(fc["name"]),
-                        arguments=dict(fc.get("args", {})),
+                        id=str(step.get("id") or f"gemini_call_{idx}"),
+                        name=str(step["name"]),
+                        arguments=args,
                     )
                 )
-        usage = data.get("usageMetadata", {})
+            elif step_type == "model_output":
+                for part in step.get("content") or []:
+                    if isinstance(part, Mapping) and part.get("text"):
+                        text_chunks.append(str(part.get("text", "")))
+
+        usage = data.get("usage") or {}
         return ModelResponse(
             content="\n".join(text_chunks) if text_chunks else None,
             tool_calls=parsed_calls,
-            prompt_tokens=int(usage.get("promptTokenCount", 0)),
-            completion_tokens=int(usage.get("candidatesTokenCount", 0)),
+            provider_steps=copy.deepcopy(steps),
+            prompt_tokens=int(usage.get("total_input_tokens", 0) or 0),
+            completion_tokens=int(usage.get("total_output_tokens", 0) or 0),
             model_name=model,
         )
 

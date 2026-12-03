@@ -128,7 +128,7 @@ async def test_ops_console_html_served_at_root(tmp_path: Path) -> None:
                 assert resp.status_code == 200
                 assert "text/html" in resp.headers["content-type"]
                 html = resp.text
-                assert "v2.1.0" in html
+                assert "v2.2.0" in html
                 assert "desk-chat-card" in html
                 assert "idempotency-key-input" in html
                 assert "Run Agent Stream" in html
@@ -294,11 +294,17 @@ async def test_latest_evals_endpoint_returns_30_scenarios(tmp_path: Path) -> Non
                 assert body["total_scenarios"] == 30
                 assert body["passed_scenarios"] == 30
                 assert body["summary"]["task_success_rate"] == 100.0
+                assert "by_language" in body["summary"]
+                assert "bootstrap_95_ci" in body["summary"]
+                assert "avg_tool_exec_ms" in body["summary"]
+                assert "avg_orchestration_ms" in body["summary"]
+                assert "cloud_runs" in body
                 assert len(body["scenarios"]) == 30
                 sample = body["scenarios"][0]
                 for field in (
                     "id",
                     "category",
+                    "language",
                     "prompt",
                     "expected_decision",
                     "actual_decision",
@@ -306,8 +312,13 @@ async def test_latest_evals_endpoint_returns_30_scenarios(tmp_path: Path) -> Non
                     "guardrail_blocked",
                     "passed",
                     "latency_ms",
+                    "tool_exec_ms",
+                    "orchestration_ms",
                 ):
                     assert field in sample
+
+                missing_cloud = await client.get("/v1/evals/latest?provider=gemini")
+                assert missing_cloud.status_code == 404
 
 
 async def test_hitl_decision_appends_closed_loop_notification_to_session_messages(
